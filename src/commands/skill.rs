@@ -206,15 +206,31 @@ pub fn summarize(
     base_url: &str,
     ds: &BTreeMap<String, String>,
 ) -> DashDoc {
-    let vars = dash
+    let list: &[Value] = dash
         .pointer("/templating/list")
         .and_then(|l| l.as_array())
-        .map(|l| l.iter().filter_map(var_doc).collect())
-        .unwrap_or_default();
+        .map_or(&[], |l| l.as_slice());
+    let vars = list.iter().filter_map(|v| var_doc(v, ds)).collect();
+    // Datasource variables' saved choice, so `${DS}` panels name a real datasource.
+    let ds_vars: BTreeMap<String, String> = list
+        .iter()
+        .filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("datasource"))
+        .filter_map(|v| Some((v.get("name")?.as_str()?.to_string(), ds_current(v, ds)?)))
+        .collect();
     let panels = extract_panels(dash)
         .into_iter()
         .filter(|p| p.get("type").and_then(|t| t.as_str()) != Some("row"))
-        .map(|p| panel_doc(p, ds))
+        .map(|p| {
+            let mut d = panel_doc(p, ds);
+            let var = d.datasource.trim_start_matches('$').trim_start_matches('{');
+            let var = var.trim_end_matches('}');
+            if d.datasource.starts_with('$') {
+                if let Some(name) = ds_vars.get(var) {
+                    d.datasource = format!("{name} via ${var}");
+                }
+            }
+            d
+        })
         .collect();
     DashDoc {
         uid: hit.uid.clone(),
@@ -237,7 +253,34 @@ pub fn summarize(
     }
 }
 
-fn var_doc(v: &Value) -> Option<(String, String)> {
+/// A variable's saved value as text: `a,b` for multi-value, `All` for the all option.
+fn current_value(v: &Value) -> Option<String> {
+    let c = v.get("current")?.get("value")?;
+    let one = |x: &Value| match x.as_str() {
+        Some("$__all") => Some("All".to_string()),
+        Some(s) => Some(s.to_string()),
+        None => (!x.is_null()).then(|| x.to_string()),
+    };
+    let s = match c {
+        Value::Array(a) => a.iter().filter_map(one).collect::<Vec<_>>().join(","),
+        x => one(x)?,
+    };
+    (!s.is_empty()).then_some(s)
+}
+
+/// A datasource variable's saved choice as `name (uid)`; the value may be a uid or a name.
+fn ds_current(v: &Value, ds: &BTreeMap<String, String>) -> Option<String> {
+    let cur = current_value(v)?;
+    if let Some(name) = ds.get(&cur) {
+        return Some(format!("{name} (`{cur}`)"));
+    }
+    match ds.iter().find(|(_, n)| **n == cur) {
+        Some((uid, name)) => Some(format!("{name} (`{uid}`)")),
+        None => Some(cur),
+    }
+}
+
+fn var_doc(v: &Value, ds: &BTreeMap<String, String>) -> Option<(String, String)> {
     let name = v.get("name")?.as_str()?.to_string();
     let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
     let detail = match kind {
@@ -257,14 +300,20 @@ fn var_doc(v: &Value) -> Option<(String, String)> {
         },
     };
     let detail = one_line(&detail, VAR_MAX);
-    Some((
-        name,
-        if detail.is_empty() {
-            kind.to_string()
-        } else {
-            format!("{kind}: {detail}")
-        },
-    ))
+    let mut doc = if detail.is_empty() {
+        kind.to_string()
+    } else {
+        format!("{kind}: {detail}")
+    };
+    let default = if kind == "datasource" {
+        ds_current(v, ds)
+    } else {
+        current_value(v).map(|c| format!("`{}`", one_line(&c, VAR_MAX).replace('`', "'")))
+    };
+    if let Some(d) = default {
+        doc.push_str(&format!("; default {d}"));
+    }
+    Some((name, doc))
 }
 
 fn ds_ref(v: Option<&Value>) -> Option<String> {
@@ -475,8 +524,11 @@ live in `usage.toml` next to this file (`[dashboards.<uid>] use_for = \"…\"`, 
 or read a folder index below (one row per dashboard). Then read only the matching `references/dashboards/<uid>.md` \
 (variables, panels, queries); never read whole folders.\n\
 2. `get_dashboard_summary` / `get_dashboard_panel_queries` (uid) for the live layout and queries.\n\
-3. Run queries with `query_prometheus` or `query_loki_logs` using the panel's datasource uid; substitute \
-`$variables` yourself. `list_prometheus_label_values` lists valid variable values.\n\
+3. Run queries with `query_prometheus` or `query_loki_logs`. Substitute `$variables` yourself: start from each \
+variable's `default` in the dashboard file (the dashboard's saved choice) and change only what the user asked for \
+(another environment, cluster or region); `list_prometheus_label_values` lists valid values. A panel datasource \
+shown as `<name> (<uid>) via $VAR` is a datasource variable's saved choice: query that uid, never the literal \
+`${{VAR}}`. Aggregate first (`count`, `sum`, `topk`) and fetch raw series only when needed.\n\
 4. Give the user a link (`generate_deeplink`, or the catalog URL).\n\n\
 Without the MCP server: `grafana-cli dashboards show <uid>`, `grafana-cli generate metric <uid> --panel <id>`.\n\n\
 Read-only by default: do not create or change dashboards, alerts or silences unless the user asks.\n\n\
@@ -515,9 +567,14 @@ mod tests {
         json!({
             "description": "Consumer\n lag   overview",
             "templating": {"list": [
-                {"name": "env", "type": "custom", "query": "staging,production"},
-                {"name": "cluster", "type": "query", "query": {"query": "label_values(up, cluster)"}},
-                {"name": "ds", "type": "datasource", "query": "prometheus"}
+                {"name": "env", "type": "custom", "query": "staging,production",
+                 "current": {"text": "production", "value": "production"}},
+                {"name": "cluster", "type": "query", "query": {"query": "label_values(up, cluster)"},
+                 "current": {"value": ["$__all"]}},
+                {"name": "ds", "type": "datasource", "query": "prometheus",
+                 "current": {"text": "prom-main", "value": "p1"}},
+                {"name": "region", "type": "query", "query": "label_values(region)",
+                 "current": {"value": ["us-east-1", "eu-west-1"]}}
             ]},
             "panels": [
                 {"type": "row", "title": "Lag", "panels": [
@@ -548,9 +605,22 @@ mod tests {
         assert_eq!(
             d.vars,
             vec![
-                ("env".into(), "custom: staging,production".into()),
-                ("cluster".into(), "query: label_values(up, cluster)".into()),
-                ("ds".into(), "datasource: prometheus".into()),
+                (
+                    "env".into(),
+                    "custom: staging,production; default `production`".into()
+                ),
+                (
+                    "cluster".into(),
+                    "query: label_values(up, cluster); default `All`".into()
+                ),
+                (
+                    "ds".into(),
+                    "datasource: prometheus; default prom-main (`p1`)".into()
+                ),
+                (
+                    "region".into(),
+                    "query: label_values(region); default `us-east-1,eu-west-1`".into()
+                ),
             ]
         );
         let ids: Vec<i64> = d.panels.iter().map(|p| p.id).collect();
@@ -558,8 +628,8 @@ mod tests {
         assert_eq!(d.panels[0].datasource, "prom-main");
         assert_eq!(d.panels[0].more_queries, 1);
         assert_eq!(
-            d.panels[1].datasource, "${ds}",
-            "mixed panels fall back to the target datasource"
+            d.panels[1].datasource, "prom-main (`p1`) via $ds",
+            "a datasource variable resolves to its saved datasource"
         );
         assert_eq!(d.panels[2].query.as_deref(), Some("AWS/EC2/CPUUtilization"));
     }
@@ -581,7 +651,7 @@ mod tests {
             .starts_with("# Kafka Lag\n\nuid `abc` · folder Platform · [open](https://g/d/abc/x)"));
         assert!(md.contains("**Use for:** consumer lag spikes"));
         assert!(md.contains("**Notes:** needs prod VPN"));
-        assert!(md.contains("`$env` (custom: staging,production)"));
+        assert!(md.contains("`$env` (custom: staging,production; default `production`)"));
         assert!(md.contains(
             "- [2] Lag by group (timeseries, p1): `sum by (group)(lag{env=\"$env\"})` (+1 more)"
         ));
