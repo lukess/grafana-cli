@@ -54,6 +54,7 @@ src/
     config_cmd.rs          - `config show` / `config path`
     dashboards.rs          - list / find / show / view
     generate.rs            - metric / chart / dashboard subcommands
+    skill.rs               - `skill generate`: dashboard catalog as an agent skill
     panel.rs               - shared helpers: extract_panels, parse_panel, build_var_map,
                              expand_vars, resolve_ds_uid
   render/
@@ -89,6 +90,7 @@ src/
 | `generate metric UID --panel N` | Print raw PromQL/LogQL (datasource header + each target expression) |
 | `generate chart UID --panel N [--range S] [--step S]` | Query Prometheus via `/api/ds/query`, render ASCII chart |
 | `generate dashboard UID` | Emit a runnable bash script with one labeled `curl`/`logcli` block per panel |
+| `skill generate [--out DIR] [--name N] [--usage FILE] [--exclude-folder F ...] [--max-panels N]` | Write an agent skill: `SKILL.md`, `references/<folder>.md` indexes, `references/dashboards/<uid>.md` details; merges `usage.toml` (`[dashboards.<uid>] use_for/notes`) |
 
 ## Global Flags
 

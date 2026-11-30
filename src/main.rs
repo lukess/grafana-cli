@@ -89,5 +89,8 @@ async fn dispatch(cli: Cli) -> error::Result<()> {
             commands::dashboards::run(&cfg, &action, cli.global.output).await
         }
         Command::Generate { action } => commands::generate::run(&cfg, &action).await,
+        Command::Skill {
+            action: cli::SkillAction::Generate(args),
+        } => commands::skill::run(&cfg, &args).await,
     }
 }

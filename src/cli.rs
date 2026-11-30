@@ -66,6 +66,40 @@ pub enum Command {
         #[command(subcommand)]
         action: GenerateAction,
     },
+
+    /// Agent skill describing every dashboard
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillAction {
+    /// Write SKILL.md + references/<folder>.md cataloging every dashboard, variable and panel query
+    Generate(SkillGenerateArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct SkillGenerateArgs {
+    /// Output directory (default: <config dir>/skills/<name>)
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Skill name (SKILL.md `name:`)
+    #[arg(long, default_value = "grafana-dashboards")]
+    pub name: String,
+    /// Hand-written notes: `[dashboards.<uid>] use_for = "…"`, `notes = "…"` (default: <out>/usage.toml)
+    #[arg(long)]
+    pub usage: Option<PathBuf>,
+    /// Parallel dashboard fetches
+    #[arg(long, default_value_t = 8)]
+    pub concurrency: usize,
+    /// Panels listed per dashboard
+    #[arg(long, default_value_t = 40)]
+    pub max_panels: usize,
+    /// Exclude dashboards whose folder matches (repeatable, substring, case-insensitive)
+    #[arg(long = "exclude-folder", value_name = "FOLDER")]
+    pub exclude_folder: Vec<String>,
 }
 
 #[derive(Args, Debug)]

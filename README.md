@@ -10,6 +10,9 @@ A small Rust CLI for [Grafana](https://grafana.com/). It can:
 - 🛠️ `generate metric | chart | dashboard` — emit raw PromQL/LogQL for a panel,
   ASCII-render a Prometheus chart, or produce a runnable shell script that
   reproduces every panel of a dashboard via `curl` / `logcli`.
+- 🤖 `skill generate` — write an agent skill (SKILL.md, a per-folder index and one
+  file per dashboard with its variables and panel queries) so coding agents know
+  which dashboard to use. Hand-written notes are merged from `usage.toml`.
 
 ## Install
 
@@ -49,6 +52,16 @@ grafana-cli dashboards show abc123        # panel inspector
 grafana-cli generate metric abc123 --panel 4
 grafana-cli generate chart  abc123 --panel 4 --range 3600
 grafana-cli generate dashboard abc123 > repro.sh
+grafana-cli skill generate --exclude-folder sandbox   # agent skill of every dashboard
+```
+
+`skill generate` writes to `<config dir>/skills/grafana-dashboards/` (or `--out DIR`).
+Add per-dashboard guidance in `usage.toml` there; it survives regeneration:
+
+```toml
+[dashboards.abc123]
+use_for = "consumer lag spikes, stuck partitions"
+notes = "production needs the prod VPN"
 ```
 
 See `plan.html` for the full design.

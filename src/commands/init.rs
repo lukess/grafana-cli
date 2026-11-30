@@ -268,7 +268,7 @@ fn collect_ds_refs(panel: &serde_json::Value, out: &mut std::collections::BTreeS
     }
 }
 
-fn slugify(s: &str) -> String {
+pub(crate) fn slugify(s: &str) -> String {
     s.to_lowercase()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
