@@ -179,8 +179,17 @@ pub fn write_skill(
         )?;
     }
     let mut index = Vec::new();
+    let mut used = std::collections::BTreeSet::new();
     for (folder, ds) in &folders {
-        let file = format!("{}.md", folder_slug(folder));
+        // Distinct titles can share a slug ("Foo Bar", "foo-bar"); never let one index overwrite another.
+        let base = folder_slug(folder);
+        let mut file = format!("{base}.md");
+        for n in 2.. {
+            if used.insert(file.clone()) {
+                break;
+            }
+            file = format!("{base}-{n}.md");
+        }
         std::fs::write(refs.join(&file), render_index(folder, ds, usage))?;
         index.push((folder.to_string(), ds.len(), file));
     }
@@ -535,12 +544,12 @@ Read-only by default: do not create or change dashboards, alerts or silences unl
 ## Folders\n\n| Folder | Dashboards | Reference |\n|---|---|---|\n"
     );
     for (f, n, file) in index {
-        let _ = writeln!(s, "| {f} | {n} | `references/{file}` |");
+        let _ = writeln!(s, "| {} | {n} | `references/{file}` |", cell(f));
     }
     if !datasources.is_empty() {
         s.push_str("\n## Datasources\n\n| Name | Type | UID |\n|---|---|---|\n");
         for (n, k, u) in datasources {
-            let _ = writeln!(s, "| {n} | {k} | `{u}` |");
+            let _ = writeln!(s, "| {} | {} | `{u}` |", cell(n), cell(k));
         }
     }
     s
@@ -734,6 +743,43 @@ mod tests {
         ));
         assert!(skill.contains("| Team X | 1 | `references/team-x.md` |"));
         assert!(skill.contains("| prom-main | prometheus | `p1` |"));
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn folders_sharing_a_slug_get_separate_indexes() {
+        let out = std::env::temp_dir().join(format!("gcli-skill-slug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let g = BTreeMap::new();
+        let docs = [
+            summarize(&hit("a", "A", Some("Foo Bar")), &dash(), "https://g", &g),
+            summarize(&hit("b", "B", Some("foo-bar")), &dash(), "https://g", &g),
+            summarize(&hit("c", "C", Some("x|y")), &dash(), "https://g", &g),
+        ];
+        let n = write_skill(
+            &out,
+            "s",
+            "https://g",
+            &docs,
+            &[],
+            &UsageFile::default(),
+            40,
+        )
+        .unwrap();
+        assert_eq!(n, 3);
+        let skill = std::fs::read_to_string(out.join("SKILL.md")).unwrap();
+        assert!(skill.contains("| Foo Bar | 1 | `references/foo-bar.md` |"));
+        assert!(skill.contains("| foo-bar | 1 | `references/foo-bar-2.md` |"));
+        assert!(
+            skill.contains("| x\\|y | 1 |"),
+            "a pipe in a folder title can't split the row"
+        );
+        assert!(std::fs::read_to_string(out.join("references/foo-bar.md"))
+            .unwrap()
+            .starts_with("# Foo Bar"));
+        assert!(std::fs::read_to_string(out.join("references/foo-bar-2.md"))
+            .unwrap()
+            .starts_with("# foo-bar"));
         std::fs::remove_dir_all(&out).unwrap();
     }
 }
